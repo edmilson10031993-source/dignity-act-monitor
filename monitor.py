@@ -2,6 +2,7 @@ import os
 import json
 import re
 import requests
+import hashlib
 from datetime import datetime, timezone, date
 
 TELEGRAM_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
