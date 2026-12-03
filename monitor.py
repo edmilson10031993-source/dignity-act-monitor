@@ -286,59 +286,117 @@ def market_line(items, errors):
     return "sem mercado específico localizado"
 
 
+
+def load_state():
+    try:
+        with open(".state/state.json", "r", encoding="utf-8") as fh:
+            return json.load(fh)
+    except Exception:
+        return {}
+
+def save_state(state):
+    os.makedirs(".state", exist_ok=True)
+    tmp = ".state/state.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(state, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp, ".state/state.json")
+
+def get_related_events():
+    found, errors = [], []
+    since = (datetime.now(timezone.utc) - __import__("datetime").timedelta(days=90)).strftime("%Y-%m-%dT00:00:00Z")
+    for endpoint, label in (("/committee-meeting/119/house", "Reunião de comissão"), ("/hearing/119/house", "Audiência")):
+        try:
+            payload = congress_get(CONGRESS_BASE + endpoint, {"fromDateTime": since, "limit": 250})
+            candidates = []
+            for value in payload.values():
+                if isinstance(value, list):
+                    candidates.extend(value)
+            for item in candidates:
+                blob = json.dumps(item, ensure_ascii=False)
+                if related_event_match(blob):
+                    found.append({"type": label, "date": item.get("date") or item.get("updateDate") or "",
+                                  "title": item.get("title") or item.get("name") or label})
+        except Exception as exc:
+            errors.append(label + ": " + str(exc)[:90])
+    return found[:6], errors
+
+def related_event_match(value):
+    t = re.sub(r"[^a-z0-9. ]", " ", str(value).lower())
+    return bool(re.search(r"\\bh\\.?r\\.?\\s*4393\\b|\\bhres\\.?\\s*1560\\b|\\bdignity act\\b|\\bdignidad act\\b", t))
+
 def main():
     now = datetime.now(timezone.utc)
     days_left = (DEADLINE - now.date()).days
-
+    previous = load_state()
     try:
         legislation, congress_errors = get_legislation()
     except Exception as exc:
-        legislation, congress_errors = {}, [str(exc)[:180]]
-
-    poly = get_polymarket()
-    kalshi = get_kalshi()
-
-    vote, law, reason = (
-        estimate(legislation, days_left) if legislation
-        else (None, None, "Estimativa suspensa: consulta oficial indisponível.")
-    )
-    vote_text = "indisponível" if vote is None else f"{vote:.1f}%"
-    law_text = "indisponível" if law is None else f"{law:.1f}%"
-
+        legislation, congress_errors = {}, [str(exc)[:150]]
+    poly, kalshi = get_polymarket(), get_kalshi()
+    events, event_errors = get_related_events() if legislation else ([], ["Congress.gov indisponível"])
     hr = legislation.get("H.R. 4393", {})
     rule = legislation.get("H.Res. 1560", {})
+    latest = {
+        label: f'{item.get("latest_date","")} — {item.get("latest_text","")}'.strip(" —")
+        for label, item in legislation.items()
+    }
     cosponsors = hr.get("cosponsor_count")
-    cosponsor_text = str(cosponsors) if cosponsors is not None else "não informado pela API"
-
+    rule_text = (rule.get("latest_text") or "").lower()
+    if any(x in rule_text for x in ("on agreeing to the resolution", "resolution agreed to", "agreed to in the house")):
+        indicator, interpretation = 70, "A regra aparece como adotada; isso ainda não significa aprovação final do projeto."
+    elif any(x in rule_text for x in ("reported", "placed on the calendar", "ordered to be reported")):
+        indicator, interpretation = 40, "Há avanço formal, mas ainda é necessário confirmar adoção e agendamento."
+    else:
+        indicator, interpretation = 10, "A regra de procedimento ainda não aparece como adotada."
+    fingerprint = json.dumps({"latest": latest, "cosponsors": cosponsors, "events": events}, sort_keys=True, ensure_ascii=False)
+    digest = hashlib.sha256(fingerprint.encode()).hexdigest()
+    changed = digest != previous.get("digest")
     lines = [
         "DIGNITY ACT MONITOR",
-        f'{now.strftime("%d/%m/%Y %H:%M UTC")} | Prazo: 03/01/2027 ({days_left} dias)',
+        f'{now.strftime("%d/%m/%Y %H:%M UTC")} | Prazo informado: 03/01/2027 ({days_left} dias)',
         "",
-        f"Votação em plenário (estimativa própria): {vote_text}",
-        "Polymarket: " + market_line(poly["vote"], poly["errors"]),
-        "Kalshi: " + market_line(kalshi["vote"], kalshi["errors"]),
+        f"Índice processual heurístico: {indicator}/100 (não é probabilidade)",
+        "Leitura: " + interpretation,
         "",
-        f"Virar lei (estimativa própria): {law_text}",
-        "Polymarket: " + market_line(poly["law"], poly["errors"]),
-        "Kalshi: " + market_line(kalshi["law"], kalshi["errors"]),
+        "MERCADOS",
+        "Polymarket — votação: " + market_line(poly["vote"], poly["errors"]),
+        "Polymarket — virar lei: " + market_line(poly["law"], poly["errors"]),
+        "Kalshi — votação: " + market_line(kalshi["vote"], kalshi["errors"]),
+        "Kalshi — virar lei: " + market_line(kalshi["law"], kalshi["errors"]),
         "",
-        "MOVIMENTAÇÃO OFICIAL",
-        "H.R. 4393: " + latest_line(hr),
-        "H.Res. 1560 (regra para levar H.R. 4393 ao plenário): " + latest_line(rule),
-        f"Copatrocinadores de H.R. 4393: {cosponsor_text}",
-        "",
-        "LEITURA: " + reason,
-        "Mercados só são exibidos quando o título identifica explicitamente Dignity Act, DIGNIDAD Act ou H.R. 4393.",
-        "Probabilidades próprias são estimativas heurísticas; preços de mercado não são previsões garantidas.",
+        "MOVIMENTAÇÃO OFICIAL"
     ]
-
-    errors = congress_errors + poly["errors"] + kalshi["errors"]
+    for label, item in legislation.items():
+        if item.get("error"):
+            lines.append(label + ": consulta indisponível — " + item["error"][:100])
+        else:
+            lines.append(f'{label}: {item.get("latest_date","")} — {item.get("latest_text","")}')
+    lines.append("Copatrocinadores H.R. 4393: " + (str(cosponsors) if cosponsors is not None else "não informado"))
+    if events:
+        lines.append("Audiências/reuniões relacionadas (últimos 90 dias):")
+        for event in events[:4]:
+            lines.append(f'- {event["date"]} — {event["title"][:120]}')
+    else:
+        lines.append("Audiências/reuniões relacionadas: nenhuma localizada na consulta.")
+    lines += ["", "MUDANÇAS DESDE A ÚLTIMA EXECUÇÃO"]
+    if not previous:
+        lines.append("Primeira execução com histórico.")
+    elif changed:
+        changed_labels = [k for k, v in latest.items() if previous.get("latest", {}).get(k) != v]
+        if changed_labels:
+            lines.extend(f"- {k}: {latest[k]}" for k in changed_labels)
+        elif previous.get("cosponsors") != cosponsors:
+            lines.append(f"Contagem de copatrocinadores: {previous.get('cosponsors')} → {cosponsors}")
+        else:
+            lines.append("Mudança detectada em eventos legislativos relacionados.")
+    else:
+        lines.append("Nenhuma mudança legislativa detectada.")
+    lines.append("")
+    lines.append("As estimativas percentuais anteriores foram retiradas por não terem calibração estatística. O índice processual é apenas uma escala heurística.")
+    errors = congress_errors + event_errors + poly["errors"] + kalshi["errors"]
     if errors:
-        lines += ["", "AVISO TÉCNICO: " + " | ".join(errors[:3])]
+        lines += ["", "AVISOS TÉCNICOS: " + " | ".join(errors[:4])]
+    send_telegram("\\n".join(lines))
+    save_state({"digest": digest, "latest": latest, "cosponsors": cosponsors, "updated": now.isoformat()})
+    print("Relatório enviado; histórico atualizado.")
 
-    send_telegram("\n".join(lines))
-    print("Relatório enviado ao Telegram.")
-
-
-if __name__ == "__main__":
-    main()
