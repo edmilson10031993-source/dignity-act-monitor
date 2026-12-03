@@ -323,7 +323,7 @@ def get_related_events():
 
 def related_event_match(value):
     t = re.sub(r"[^a-z0-9. ]", " ", str(value).lower())
-    return bool(re.search(r"\bh\\.?r\\.?\\s*4393\\b|\\bhres\\.?\\s*1560\\b|\\bdignity act\\b|\\bdignidad act\\b", t))
+    return bool(re.search(r"\bh\.?r\.?\s*4393\b|\bhres\.?\s*1560\b|\bdignity act\b|\bdignidad act\b", t))
 
 def main():
     now = datetime.now(timezone.utc)
