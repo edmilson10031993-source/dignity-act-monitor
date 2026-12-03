@@ -335,6 +335,22 @@ def main():
         legislation, congress_errors = {}, [str(exc)[:150]]
     poly, kalshi = get_polymarket(), get_kalshi()
     events, event_errors = get_related_events() if legislation else ([], ["Congress.gov indisponível"])
+    related_records = {}
+    for label, bill_url in BILLS.items():
+        if label not in legislation:
+            continue
+        related_records[label] = {}
+        for endpoint in ("amendments", "committees", "summaries"):
+            try:
+                payload = congress_get(bill_url + "/" + endpoint)
+                records = []
+                for value in payload.values():
+                    if isinstance(value, list):
+                        records.extend(value)
+                related_records[label][endpoint] = len(records)
+            except Exception as exc:
+                related_records[label][endpoint] = "indisponível"
+                event_errors.append(label + " " + endpoint + ": " + str(exc)[:70])
     hr = legislation.get("H.R. 4393", {})
     rule = legislation.get("H.Res. 1560", {})
     latest = {
@@ -373,6 +389,9 @@ def main():
         else:
             lines.append(f'{label}: {item.get("latest_date","")} — {item.get("latest_text","")}')
     lines.append("Copatrocinadores H.R. 4393: " + (str(cosponsors) if cosponsors is not None else "não informado"))
+    for bill_label, counts in related_records.items():
+        lines.append(bill_label + " — emendas/comissões/resumos: " +
+                     ", ".join(f"{k} {v}" for k, v in counts.items()))
     if events:
         lines.append("Audiências/reuniões relacionadas (últimos 90 dias):")
         for event in events[:4]:
