@@ -1,26 +1,25 @@
-
 import os
-import re
 import json
 import html
 import requests
 from datetime import datetime, timezone, date
-from bs4 import BeautifulSoup
 
-TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
-CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
+TELEGRAM_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
+TELEGRAM_CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
+CONGRESS_API_KEY = os.environ["CONGRESS_API_KEY"]
 
-POLY_URL = "https://gamma-api.polymarket.com/public-search"
-BILL_URL = "https://www.congress.gov/bill/119th-congress/house-bill/4393"
+CONGRESS_BILL_URL = "https://api.congress.gov/v3/bill/119/hr/4393"
+CONGRESS_ACTIONS_URL = CONGRESS_BILL_URL + "/actions"
+POLY_SEARCH_URL = "https://gamma-api.polymarket.com/public-search"
+DEADLINE = date(2027, 1, 3)
+HEADERS = {"User-Agent": "DignityActMonitor/1.0 (personal legislative tracking)"}
+
 
 def get_json(url, params=None):
-    try:
-        r = requests.get(url, params=params, timeout=20)
-        r.raise_for_status()
-        return r.json()
-    except Exception as e:
-        print(f"Erro consultando {url}: {e}")
-        return {}
+    response = requests.get(url, params=params, headers=HEADERS, timeout=25)
+    response.raise_for_status()
+    return response.json()
+
 
 def collect_markets(obj):
     found = []
@@ -34,7 +33,8 @@ def collect_markets(obj):
             found.extend(collect_markets(value))
     return found
 
-def probability(market):
+
+def yes_probability(market):
     try:
         outcomes = market.get("outcomes", [])
         prices = market.get("outcomePrices", [])
@@ -42,151 +42,196 @@ def probability(market):
             outcomes = json.loads(outcomes)
         if isinstance(prices, str):
             prices = json.loads(prices)
-        for i, outcome in enumerate(outcomes):
-            if str(outcome).lower() == "yes":
-                return float(prices[i]) * 100
-    except Exception:
-        pass
+        for index, outcome in enumerate(outcomes):
+            if str(outcome).strip().lower() == "yes":
+                return float(prices[index]) * 100
+    except (ValueError, TypeError, IndexError, json.JSONDecodeError):
+        return None
     return None
 
+
 def get_polymarket():
-    data = get_json(POLY_URL, {"q": "Dignity Act"})
-    markets = collect_markets(data)
-    results = {"vote": None, "law": None}
+    try:
+        data = get_json(POLY_SEARCH_URL, {"q": "Dignity Act"})
+        markets = collect_markets(data)
+        result = {"vote": None, "law": None, "error": None}
 
-    for market in markets:
-        question = str(market.get("question", market.get("title", "")))
-        description = str(market.get("description", ""))
-        text = (question + " " + description).lower()
+        for market in markets:
+            question = str(market.get("question") or market.get("title") or "")
+            description = str(market.get("description") or "")
+            searchable = (question + " " + description).lower()
+            if "dignity act" not in searchable:
+                continue
 
-        if "dignity act" not in text:
-            continue
+            probability = yes_probability(market)
+            if probability is None:
+                continue
 
-        pct = probability(market)
-        if pct is None:
-            continue
-
-        if any(x in text for x in [
-            "become law", "signed into law", "enacted",
-            "signed by the president"
-        ]):
-            results["law"] = {
+            item = {
                 "question": question,
-                "probability": pct,
-                "url": market.get("url", "")
+                "probability": probability,
+                "url": market.get("url") or ""
             }
-        elif any(x in text for x in [
-            "floor vote", "vote on", "voted on",
-            "house vote", "put to a vote"
-        ]):
-            results["vote"] = {
-                "question": question,
-                "probability": pct,
-                "url": market.get("url", "")
-            }
+            if any(term in searchable for term in (
+                "become law", "signed into law", "enacted",
+                "signed by the president", "become a law"
+            )):
+                result["law"] = item
+            elif any(term in searchable for term in (
+                "floor vote", "vote on", "voted on", "house vote",
+                "put to a vote", "receive a vote"
+            )):
+                result["vote"] = item
 
-    return results
+        return result
+    except Exception as exc:
+        return {"vote": None, "law": None, "error": str(exc)[:180]}
+
 
 def get_legislation():
+    params = {"api_key": CONGRESS_API_KEY, "format": "json"}
     try:
-        r = requests.get(
-            BILL_URL,
-            timeout=20,
-            headers={"User-Agent": "Mozilla/5.0"}
-        )
-        r.raise_for_status()
-        soup = BeautifulSoup(r.text, "html.parser")
-        text = soup.get_text(" ", strip=True)
+        payload = get_json(CONGRESS_BILL_URL, params)
+        bill = payload.get(" bill", payload.get("bill", {}))
+        if not bill:
+            raise ValueError("Resposta da API sem dados do projeto.")
 
-        match = re.search(
-            r"Latest Action:\s*(.{0,350})",
-            text,
-            re.IGNORECASE
-        )
-        latest = match.group(1).strip() if match else "Ação mais recente não identificada automaticamente."
+        latest = bill.get("latestAction") or {}
+        latest_text = latest.get("text", "Ação mais recente não informada.")
+        latest_date = latest.get("actionDate", "")
 
-        return text, latest
-    except Exception as e:
-        return "", f"Falha na consulta ao Congress.gov: {e}"
+        action_texts = []
+        try:
+            actions_payload = get_json(CONGRESS_ACTIONS_URL, {
+                **params, "limit": 250, "sort": "ASC"
+            })
+            action_list = actions_payload.get("actions", {}).get("actions", [])
+            action_texts = [
+                str(item.get("text", "")) for item in action_list
+                if item.get("text")
+            ]
+        except Exception:
+            action_texts = []
 
-def estimate(text):
-    t = text.lower()
+        return {
+            "title": bill.get("title", "H.R. 4393"),
+            "latest_text": latest_text,
+            "latest_date": latest_date,
+            "all_actions": " ".join(action_texts).lower(),
+            "url": bill.get("url", "https://www.congress.gov/bill/119th-congress/house-bill/4393"),
+            "error": None
+        }
+    except Exception as exc:
+        return {
+            "title": "H.R. 4393",
+            "latest_text": "",
+            "latest_date": "",
+            "all_actions": "",
+            "url": "https://www.congress.gov/bill/119th-congress/house-bill/4393",
+            "error": str(exc)[:220]
+        }
 
-    # Estimativa própria inicial, baseada no estágio legislativo.
-    vote = 8.0
-    law = 2.0
-    reason = "Projeto ainda em estágio inicial, sem votação em plenário confirmada."
 
-    if "passed house" in t or "passed the house" in t:
-        vote, law = 100.0, 35.0
-        reason = "Projeto aprovado pela Câmara; ainda depende das etapas seguintes."
-    elif "placed on the calendar" in t or "scheduled for consideration" in t:
-        vote, law = 65.0, 20.0
-        reason = "Projeto com consideração legislativa agendada."
-    elif "reported by" in t and "committee" in t:
-        vote, law = 35.0, 10.0
-        reason = "Projeto avançou na comissão."
-    elif "discharge petition" in t:
-        vote, law = 25.0, 7.0
-        reason = "Há tentativa de levar o projeto ao plenário."
-    elif "referred to the committee" in t:
-        vote, law = 8.0, 2.0
+def estimate_probabilities(legislation, days_left):
+    if legislation["error"]:
+        return None, None, "Estimativa suspensa: não foi possível validar a situação legislativa na API oficial."
 
-    return vote, law, reason
+    latest = legislation["latest_text"].lower()
+    history = legislation["all_actions"]
+    combined = latest + " " + history
 
-def fmt_market(market):
+    if "became public law" in combined or "signed by president" in combined:
+        return 100.0, 100.0, "O projeto já consta como lei nas ações oficiais."
+
+    if "passed the house" in combined or "passed house" in combined:
+        vote = 100.0
+        law = 18.0
+        reason = "O projeto já foi aprovado na Câmara; ainda depende das etapas restantes."
+    elif any(term in latest for term in ("placed on the calendar", "scheduled for consideration", "providing for consideration")):
+        vote, law = 75.0, 22.0
+        reason = "Há indicação oficial de encaminhamento para consideração em plenário."
+    elif "ordered to be reported" in combined or "reported (amended)" in combined:
+        vote, law = 22.0, 5.0
+        reason = "O projeto apresenta avanço em comissão, mas não há votação em plenário confirmada."
+    elif "discharge petition" in combined:
+        vote, law = 15.0, 3.0
+        reason = "Há registro de iniciativa para retirar o projeto da comissão."
+    else:
+        vote, law = 3.0, 0.5
+        reason = "O registro oficial não indica agendamento de votação em plenário."
+
+    # O prazo curto reduz as chances quando o projeto ainda não chegou ao calendário.
+    if days_left <= 14 and vote < 75:
+        vote *= 0.65
+        law *= 0.65
+    elif days_left <= 31 and vote < 75:
+        vote *= 0.85
+        law *= 0.85
+
+    return round(vote, 1), round(law, 1), reason
+
+
+def market_line(market, error):
+    if error:
+        return "Consulta indisponível nesta execução."
     if not market:
-        return "Sem mercado equivalente identificado."
-    line = f"{market['probability']:.1f}%"
+        return "Nenhum mercado equivalente localizado."
+    line = f'{market["probability"]:.1f}%'
     if market.get("url"):
-        line += f' | <a href="{html.escape(market["url"], quote=True)}">Mercado</a>'
+        line += "\n" + market["url"]
     return line
 
+
 def send_telegram(message):
-    url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
-    r = requests.post(url, data={
-        "chat_id": CHAT_ID,
+    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
+    response = requests.post(url, data={
+        "chat_id": TELEGRAM_CHAT_ID,
         "text": message,
-        "parse_mode": "HTML",
         "disable_web_page_preview": True
-    }, timeout=20)
-    r.raise_for_status()
+    }, timeout=25)
+    response.raise_for_status()
+
 
 def main():
     now = datetime.now(timezone.utc)
-    deadline = date(2027, 1, 3)
-    days = (deadline - now.date()).days
+    days_left = (DEADLINE - now.date()).days
 
+    legislation = get_legislation()
     markets = get_polymarket()
-    bill_text, latest = get_legislation()
-    vote_est, law_est, reason = estimate(bill_text)
+    vote_est, law_est, assessment = estimate_probabilities(legislation, days_left)
 
-    vote_market = fmt_market(markets["vote"])
-    law_market = fmt_market(markets["law"])
+    vote_text = "Indisponível" if vote_est is None else f"{vote_est:.1f}%"
+    law_text = "Indisponível" if law_est is None else f"{law_est:.1f}%"
+    latest_action = legislation["latest_text"] or (
+        "Falha na consulta à API oficial: " + legislation["error"]
+    )
+    if legislation["latest_date"]:
+        latest_action = legislation["latest_date"] + " — " + latest_action
 
-    message = (
-        "<b>DIGNITY ACT MONITOR</b>\n"
+    poly_error = markets.get("error")
+    report = (
+        "DIGNITY ACT MONITOR\n"
         f"Atualização: {now.strftime('%d/%m/%Y %H:%M UTC')}\n"
-        f"Horizonte: 03/01/2027 ({days} dias restantes)\n\n"
-        "<b>1. CHANCE DE VOTAÇÃO</b>\n"
-        f"Estimativa própria: <b>{vote_est:.1f}%</b>\n"
-        f"Polymarket: {vote_market}\n\n"
-        "<b>2. CHANCE DE VIRAR LEI</b>\n"
-        f"Estimativa própria: <b>{law_est:.1f}%</b>\n"
-        f"Polymarket: {law_market}\n\n"
-        "<b>3. CONGRESS.GOV — H.R. 4393</b>\n"
-        f"{html.escape(latest[:450])}\n\n"
-        "<b>4. LEITURA DO CENÁRIO</b>\n"
-        f"{html.escape(reason)}\n\n"
-        "<b>5. KALSHI</b>\n"
-        "Consulta automatizada suspensa: uso dos dados da API "
-        "para este tipo de monitoramento requer autorização da Kalshi.\n\n"
-        "<i>Estimativas próprias são heurísticas, não probabilidades "
-        "oficiais nem cotações de mercado.</i>"
+        f"Prazo: 03/01/2027 | {days_left} dias restantes\n\n"
+        "VOTAÇÃO EM PLENÁRIO\n"
+        f"Estimativa própria: {vote_text}\n"
+        "Polymarket: " + market_line(markets["vote"], poly_error) + "\n\n"
+        "VIRAR LEI\n"
+        f"Estimativa própria: {law_text}\n"
+        "Polymarket: " + market_line(markets["law"], poly_error) + "\n\n"
+        "CONGRESS.GOV — H.R. 4393\n"
+        f"{latest_action}\n"
+        f'{legislation["url"]}\n\n'
+        "LEITURA DO CENÁRIO\n"
+        f"{assessment}\n\n"
+        "KALSHI\n"
+        "Não monitorada nesta versão.\n\n"
+        "Nota: estimativas próprias são heurísticas baseadas no estágio legislativo e no prazo; não são odds de mercado nem previsões estatísticas calibradas."
     )
 
-    send_telegram(message)
-    print("Relatório enviado.")
+    send_telegram(report)
+    print("Relatório enviado ao Telegram.")
+
 
 if __name__ == "__main__":
     main()
