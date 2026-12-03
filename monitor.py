@@ -323,7 +323,7 @@ def get_related_events():
 
 def related_event_match(value):
     t = re.sub(r"[^a-z0-9. ]", " ", str(value).lower())
-    return bool(re.search(r"\\bh\\.?r\\.?\\s*4393\\b|\\bhres\\.?\\s*1560\\b|\\bdignity act\\b|\\bdignidad act\\b", t))
+    return bool(re.search(r"\bh\\.?r\\.?\\s*4393\\b|\\bhres\\.?\\s*1560\\b|\\bdignity act\\b|\\bdignidad act\\b", t))
 
 def main():
     now = datetime.now(timezone.utc)
@@ -397,7 +397,7 @@ def main():
     errors = congress_errors + event_errors + poly["errors"] + kalshi["errors"]
     if errors:
         lines += ["", "AVISOS TÉCNICOS: " + " | ".join(errors[:4])]
-    send_telegram("\\n".join(lines))
+    send_telegram("\n".join(lines))
     save_state({"digest": digest, "latest": latest, "cosponsors": cosponsors, "updated": now.isoformat()})
     print("Relatório enviado; histórico atualizado.")
 
