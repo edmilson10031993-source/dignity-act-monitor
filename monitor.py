@@ -124,15 +124,28 @@ def classify_market(title):
     text = str(title).lower()
     if any(term in text for term in (
         "become law", "signed into law", "enacted", "become a law",
-        "signed by the president", "becomes law"
+        "signed by the president", "becomes law", "granted legal status",
+        "grant legal status", "undocumented immigrants be granted"
     )):
         return "law"
     if any(term in text for term in (
         "floor vote", "vote on", "voted on", "house vote", "put to a vote",
-        "receive a vote", "considered by the house", "pass the house"
+        "receive a vote", "considered by the house", "pass the house",
+        "pass hr 4393", "pass h.r. 4393"
     )):
         return "vote"
     return None
+
+
+def is_related_immigration_market(title):
+    text = re.sub(r"[^a-z0-9. ]+", " ", str(title).lower())
+    return (
+        "undocumented immigrants" in text and ("legal status" in text or "granted" in text)
+    ) or (
+        "dreamers" in text and ("legal status" in text or "granted" in text)
+    ) or (
+        "work permits" in text and ("undocumented" in text or "immigrants" in text)
+    )
 
 
 def walk_markets_with_context(obj, context=""):
@@ -154,23 +167,27 @@ def walk_markets_with_context(obj, context=""):
 
 
 def get_polymarket():
-    result = {"vote": [], "law": [], "errors": []}
+    result = {"vote": [], "law": [], "related": [], "errors": []}
     seen = set()
-    for query in ("Dignity Act", "DIGNIDAD Act", "H.R. 4393", "Dignity immigration"):
+    for query in ("Dignity Act", "DIGNIDAD Act", "H.R. 4393", "Dignity immigration",
+                  "undocumented immigrants legal status", "Dreamers legal status"):
         try:
             payload = get_json(POLY_SEARCH_URL, {"q": query})
             for market, context in walk_markets_with_context(payload):
                 title = str(market.get("question") or market.get("title") or "").strip()
                 searchable = (context + " " + title).strip()
-                if not title or not is_dignity_market(searchable):
+                if not title:
                     continue
+                exact = is_dignity_market(searchable)
+                related = is_related_immigration_market(searchable)
                 category = classify_market(searchable)
                 probability = parse_poly_yes(market)
-                if category and probability is not None:
+                if probability is not None and (exact or related):
+                    bucket = category if exact and category else "related"
                     key = str(market.get("id") or market.get("conditionId") or title)
                     if key not in seen:
                         seen.add(key)
-                        result[category].append({
+                        result[bucket].append({
                             "question": title,
                             "probability": probability,
                             "url": market.get("url") or market.get("slug") or "",
@@ -199,33 +216,50 @@ def kalshi_probability(market):
 
 
 def get_kalshi():
-    result = {"vote": [], "law": [], "errors": []}
+    result = {"vote": [], "law": [], "related": [], "errors": []}
     seen = set()
 
     def add_market(market, event_title=""):
         title = str(market.get("title") or market.get("subtitle") or "").strip()
         searchable = (event_title + " " + title).strip()
-        if not title or not is_dignity_market(searchable):
+        if not title:
             return
+        exact = is_dignity_market(searchable)
+        related = is_related_immigration_market(searchable)
         category = classify_market(searchable)
         parsed = kalshi_probability(market)
-        if category and parsed[0] is not None:
+        if parsed[0] is not None and (exact or related):
+            bucket = category if exact and category else "related"
             key = str(market.get("ticker") or title)
             if key not in seen:
                 seen.add(key)
-                result[category].append({
+                result[bucket].append({
                     "question": title,
                     "probability": parsed[0],
                     "basis": parsed[1],
                     "ticker": market.get("ticker", ""),
+                    "url": "https://kalshi.com/markets/" + str(market.get("ticker", "")).lower(),
                 })
+
+    # This Kalshi contract's official rules explicitly name the Dignity Act
+    # as an example of qualifying legalization legislation. It is a proxy,
+    # not a contract specifically on H.R. 4393.
+    try:
+        payload = get_json(KALSHI_BASE + "/events/KXIMMLEGALSTATUS-26NOV",
+                           {"with_nested_markets": "true"})
+        event = payload.get("event", payload)
+        event_title = str(event.get("title") or "Will undocumented immigrants be granted legal status?")
+        for market in event.get("markets") or payload.get("markets") or []:
+            add_market(market, event_title)
+    except Exception as exc:
+        result["errors"].append("contrato de legalização: " + str(exc)[:100])
 
     # Kalshi frequently stores the descriptive event title separately from
     # its child markets. Search events with nested markets first.
     cursor = None
     try:
-        for _ in range(5):
-            params = {"status": "open", "limit": 200, "with_nested_markets": "true"}
+        for _ in range(30):
+            params = {"limit": 200, "with_nested_markets": "true"}
             if cursor:
                 params["cursor"] = cursor
             payload = get_json(KALSHI_BASE + "/events", params)
@@ -407,10 +441,15 @@ def main():
 
     market_rows = []
     for platform, data in (("Polymarket", poly), ("Kalshi", kalshi)):
-        for category, label in (("vote", "votação"), ("law", "virar lei")):
+        for category, label in (("vote", "votação específica"), ("law", "aprovação específica"), ("related", "mercado relacionado — não específico")):
             for item in data[category][:3]:
+                destination = item.get("url") or (
+                    "https://kalshi.com/markets/" + item.get("ticker", "").lower()
+                    if platform == "Kalshi" else ""
+                )
                 market_rows.append(
                     f'{platform} — {label}: {item["probability"]:.1f}% — {item["question"][:110]}'
+                    + (f' — {destination}' if destination else "")
                 )
     if market_rows:
         lines.extend(market_rows)
