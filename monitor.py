@@ -420,3 +420,5 @@ def main():
     save_state({"digest": digest, "latest": latest, "cosponsors": cosponsors, "updated": now.isoformat()})
     print("Relatório enviado; histórico atualizado.")
 
+if __name__ == "__main__":
+    main()
