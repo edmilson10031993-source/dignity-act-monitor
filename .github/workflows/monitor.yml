@@ -24,7 +24,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .state
-          key: dignity-monitor-\${{ github.run_id }}
+          key: dignity-monitor-${{ github.run_id }}
           restore-keys: |
             dignity-monitor-
 
@@ -38,7 +38,7 @@ jobs:
 
       - name: Executar monitor
         env:
-          TELEGRAM_BOT_TOKEN: \${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: \${{ secrets.TELEGRAM_CHAT_ID }}
-          CONGRESS_API_KEY: \${{ secrets.CONGRESS_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          CONGRESS_API_KEY: ${{ secrets.CONGRESS_API_KEY }}
         run: python monitor.py
