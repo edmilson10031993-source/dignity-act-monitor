@@ -135,20 +135,39 @@ def classify_market(title):
     return None
 
 
+def walk_markets_with_context(obj, context=""):
+    if isinstance(obj, dict):
+        own = " ".join(str(obj.get(k) or "") for k in (
+            "question", "title", "name", "description", "eventTitle"
+        ))
+        combined = (context + " " + own).strip()
+        # Search results often put the event title on a parent object and the
+        # actual tradable markets below it. Preserve that context.
+        if any(k in obj for k in ("outcomes", "outcomePrices", "clobTokenIds")):
+            yield obj, combined
+        for value in obj.values():
+            if isinstance(value, (dict, list)):
+                yield from walk_markets_with_context(value, combined)
+    elif isinstance(obj, list):
+        for value in obj:
+            yield from walk_markets_with_context(value, context)
+
+
 def get_polymarket():
     result = {"vote": [], "law": [], "errors": []}
     seen = set()
-    for query in ("Dignity Act", "DIGNIDAD Act", "H.R. 4393"):
+    for query in ("Dignity Act", "DIGNIDAD Act", "H.R. 4393", "Dignity immigration"):
         try:
             payload = get_json(POLY_SEARCH_URL, {"q": query})
-            for market in walk_dicts(payload):
+            for market, context in walk_markets_with_context(payload):
                 title = str(market.get("question") or market.get("title") or "").strip()
-                if not title or not is_dignity_market(title):
+                searchable = (context + " " + title).strip()
+                if not title or not is_dignity_market(searchable):
                     continue
-                category = classify_market(title)
+                category = classify_market(searchable)
                 probability = parse_poly_yes(market)
                 if category and probability is not None:
-                    key = str(market.get("id") or title)
+                    key = str(market.get("id") or market.get("conditionId") or title)
                     if key not in seen:
                         seen.add(key)
                         result[category].append({
@@ -181,9 +200,49 @@ def kalshi_probability(market):
 
 def get_kalshi():
     result = {"vote": [], "law": [], "errors": []}
+    seen = set()
+
+    def add_market(market, event_title=""):
+        title = str(market.get("title") or market.get("subtitle") or "").strip()
+        searchable = (event_title + " " + title).strip()
+        if not title or not is_dignity_market(searchable):
+            return
+        category = classify_market(searchable)
+        parsed = kalshi_probability(market)
+        if category and parsed[0] is not None:
+            key = str(market.get("ticker") or title)
+            if key not in seen:
+                seen.add(key)
+                result[category].append({
+                    "question": title,
+                    "probability": parsed[0],
+                    "basis": parsed[1],
+                    "ticker": market.get("ticker", ""),
+                })
+
+    # Kalshi frequently stores the descriptive event title separately from
+    # its child markets. Search events with nested markets first.
     cursor = None
     try:
-        # Public market-data endpoint. No private trading credentials are used.
+        for _ in range(5):
+            params = {"status": "open", "limit": 200, "with_nested_markets": "true"}
+            if cursor:
+                params["cursor"] = cursor
+            payload = get_json(KALSHI_BASE + "/events", params)
+            events = payload.get("events", [])
+            for event in events:
+                event_title = str(event.get("title") or event.get("sub_title") or "")
+                for market in event.get("markets", []) or []:
+                    add_market(market, event_title)
+            cursor = payload.get("cursor")
+            if not cursor or not events:
+                break
+    except Exception as exc:
+        result["errors"].append("eventos: " + str(exc)[:100])
+
+    # Also check the direct market listing, deduplicating event results.
+    cursor = None
+    try:
         for _ in range(5):
             params = {"status": "open", "limit": 1000}
             if cursor:
@@ -191,23 +250,12 @@ def get_kalshi():
             payload = get_json(KALSHI_BASE + "/markets", params)
             markets = payload.get("markets", [])
             for market in markets:
-                title = str(market.get("title") or market.get("subtitle") or "").strip()
-                if not title or not is_dignity_market(title):
-                    continue
-                category = classify_market(title)
-                parsed = kalshi_probability(market)
-                if category and parsed[0] is not None:
-                    result[category].append({
-                        "question": title,
-                        "probability": parsed[0],
-                        "basis": parsed[1],
-                        "ticker": market.get("ticker", ""),
-                    })
+                add_market(market, str(market.get("event_title") or ""))
             cursor = payload.get("cursor")
             if not cursor or not markets:
                 break
     except Exception as exc:
-        result["errors"].append(str(exc)[:120])
+        result["errors"].append("mercados: " + str(exc)[:100])
     return result
 
 
@@ -329,96 +377,98 @@ def main():
     now = datetime.now(timezone.utc)
     days_left = (DEADLINE - now.date()).days
     previous = load_state()
+
     try:
         legislation, congress_errors = get_legislation()
     except Exception as exc:
         legislation, congress_errors = {}, [str(exc)[:150]]
-    poly, kalshi = get_polymarket(), get_kalshi()
-    events, event_errors = get_related_events() if legislation else ([], ["Congress.gov indisponível"])
-    related_records = {}
-    for label, bill_url in BILLS.items():
-        if label not in legislation:
-            continue
-        related_records[label] = {}
-        for endpoint in ("amendments", "committees", "summaries"):
-            try:
-                payload = congress_get(bill_url + "/" + endpoint)
-                records = []
-                for value in payload.values():
-                    if isinstance(value, list):
-                        records.extend(value)
-                related_records[label][endpoint] = len(records)
-            except Exception as exc:
-                related_records[label][endpoint] = "indisponível"
-                event_errors.append(label + " " + endpoint + ": " + str(exc)[:70])
-    hr = legislation.get("H.R. 4393", {})
-    rule = legislation.get("H.Res. 1560", {})
+
+    poly = get_polymarket()
+    kalshi = get_kalshi()
+
     latest = {
         label: f'{item.get("latest_date","")} — {item.get("latest_text","")}'.strip(" —")
         for label, item in legislation.items()
     }
+    hr = legislation.get("H.R. 4393", {})
+    rule = legislation.get("H.Res. 1560", {})
     cosponsors = hr.get("cosponsor_count")
-    rule_text = (rule.get("latest_text") or "").lower()
-    if any(x in rule_text for x in ("on agreeing to the resolution", "resolution agreed to", "agreed to in the house")):
-        indicator, interpretation = 70, "A regra aparece como adotada; isso ainda não significa aprovação final do projeto."
-    elif any(x in rule_text for x in ("reported", "placed on the calendar", "ordered to be reported")):
-        indicator, interpretation = 40, "Há avanço formal, mas ainda é necessário confirmar adoção e agendamento."
-    else:
-        indicator, interpretation = 10, "A regra de procedimento ainda não aparece como adotada."
-    fingerprint = json.dumps({"latest": latest, "cosponsors": cosponsors, "events": events}, sort_keys=True, ensure_ascii=False)
+
+    fingerprint = json.dumps({"latest": latest, "cosponsors": cosponsors}, sort_keys=True, ensure_ascii=False)
     digest = hashlib.sha256(fingerprint.encode()).hexdigest()
     changed = digest != previous.get("digest")
+
     lines = [
         "DIGNITY ACT MONITOR",
         f'{now.strftime("%d/%m/%Y %H:%M UTC")} | Prazo informado: 03/01/2027 ({days_left} dias)',
         "",
-        f"Índice processual heurístico: {indicator}/100 (não é probabilidade)",
-        "Leitura: " + interpretation,
-        "",
         "MERCADOS",
-        "Polymarket — votação: " + market_line(poly["vote"], poly["errors"]),
-        "Polymarket — virar lei: " + market_line(poly["law"], poly["errors"]),
-        "Kalshi — votação: " + market_line(kalshi["vote"], kalshi["errors"]),
-        "Kalshi — virar lei: " + market_line(kalshi["law"], kalshi["errors"]),
-        "",
-        "MOVIMENTAÇÃO OFICIAL"
     ]
+
+    market_rows = []
+    for platform, data in (("Polymarket", poly), ("Kalshi", kalshi)):
+        for category, label in (("vote", "votação"), ("law", "virar lei")):
+            for item in data[category][:3]:
+                market_rows.append(
+                    f'{platform} — {label}: {item["probability"]:.1f}% — {item["question"][:110]}'
+                )
+    if market_rows:
+        lines.extend(market_rows)
+    else:
+        market_errors = poly["errors"] + kalshi["errors"]
+        if market_errors:
+            lines.append("Cotações indisponíveis: houve falha na consulta aos mercados.")
+        else:
+            lines.append("Nenhum mercado específico com cotação foi identificado.")
+    lines += ["", "MOVIMENTAÇÃO OFICIAL"]
+
     for label, item in legislation.items():
         if item.get("error"):
-            lines.append(label + ": consulta indisponível — " + item["error"][:100])
+            lines.append(f'{label}: consulta indisponível.')
         else:
             lines.append(f'{label}: {item.get("latest_date","")} — {item.get("latest_text","")}')
-    lines.append("Copatrocinadores H.R. 4393: " + (str(cosponsors) if cosponsors is not None else "não informado"))
-    for bill_label, counts in related_records.items():
-        lines.append(bill_label + " — emendas/comissões/resumos: " +
-                     ", ".join(f"{k} {v}" for k, v in counts.items()))
-    if events:
-        lines.append("Audiências/reuniões relacionadas (últimos 90 dias):")
-        for event in events[:4]:
-            lines.append(f'- {event["date"]} — {event["title"][:120]}')
+    if cosponsors is not None:
+        old_count = previous.get("cosponsors")
+        if old_count is None or old_count != cosponsors:
+            lines.append(f"Copatrocinadores H.R. 4393: {cosponsors}")
+
+    lines += ["", "O QUE ISSO SIGNIFICA"]
+    rule_text = (rule.get("latest_text") or "").lower()
+    if any(term in rule_text for term in (
+        "on agreeing to the resolution", "resolution agreed to",
+        "agreed to in the house", "agreed to by the house"
+    )):
+        lines.append("A resolução de procedimento foi adotada. Isso abre caminho para a etapa de votação, mas não aprova o Dignity Act.")
+    elif rule.get("latest_text"):
+        lines.append("A resolução de procedimento ainda precisa avançar e ser adotada para viabilizar uma votação do projeto.")
     else:
-        lines.append("Audiências/reuniões relacionadas: nenhuma localizada na consulta.")
+        lines.append("Não foi possível confirmar o estágio da resolução de procedimento.")
+
     lines += ["", "MUDANÇAS DESDE A ÚLTIMA EXECUÇÃO"]
     if not previous:
-        lines.append("Primeira execução com histórico.")
+        lines.append("Histórico iniciado; esta execução será a primeira base de comparação.")
     elif changed:
         changed_labels = [k for k, v in latest.items() if previous.get("latest", {}).get(k) != v]
         if changed_labels:
             lines.extend(f"- {k}: {latest[k]}" for k in changed_labels)
         elif previous.get("cosponsors") != cosponsors:
-            lines.append(f"Contagem de copatrocinadores: {previous.get('cosponsors')} → {cosponsors}")
+            lines.append(f"Copatrocinadores: {previous.get('cosponsors')} → {cosponsors}")
         else:
-            lines.append("Mudança detectada em eventos legislativos relacionados.")
+            lines.append("Houve alteração nos dados oficiais monitorados.")
     else:
-        lines.append("Nenhuma mudança legislativa detectada.")
-    lines.append("")
-    lines.append("As estimativas percentuais anteriores foram retiradas por não terem calibração estatística. O índice processual é apenas uma escala heurística.")
-    errors = congress_errors + event_errors + poly["errors"] + kalshi["errors"]
-    if errors:
-        lines += ["", "AVISOS TÉCNICOS: " + " | ".join(errors[:4])]
-    send_telegram("\n".join(lines))
-    save_state({"digest": digest, "latest": latest, "cosponsors": cosponsors, "updated": now.isoformat()})
-    print("Relatório enviado; histórico atualizado.")
+        lines.append("Nenhuma mudança oficial desde a última execução.")
 
+    errors = congress_errors + poly["errors"] + kalshi["errors"]
+    if errors:
+        lines += ["", "Aviso técnico: uma ou mais fontes de mercado/legislação falharam na consulta."]
+
+    send_telegram("\n".join(lines))
+    save_state({
+        "digest": digest,
+        "latest": latest,
+        "cosponsors": cosponsors,
+        "updated": now.isoformat(),
+    })
+    print("Relatório enviado; histórico atualizado.")
 if __name__ == "__main__":
     main()
