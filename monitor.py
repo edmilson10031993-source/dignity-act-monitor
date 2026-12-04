@@ -3,11 +3,19 @@ import json
 import re
 import requests
 import hashlib
+import base64
+import time
+from urllib.parse import urlparse
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, ed25519
 from datetime import datetime, timezone, date
 
 TELEGRAM_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 TELEGRAM_CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 CONGRESS_API_KEY = os.environ.get("CONGRESS_API_KEY", "").strip()
+KALSHI_API_KEY = os.environ.get("KALSHI_API_KEY", "").strip()
+KALSHI_PRIVATE_KEY = os.environ.get("KALSHI_PRIVATE_KEY", "").replace("\\n", "\n").strip()
+_KALSHI_PRIVATE_KEY_OBJECT = None
 
 CONGRESS_BASE = "https://api.congress.gov/v3"
 BILLS = {
@@ -22,8 +30,52 @@ SESSION = requests.Session()
 SESSION.headers.update(HEADERS)
 
 
+def kalshi_auth_headers(method, url):
+    """Assina requests Kalshi com Ed25519 ou RSA-PSS, conforme a chave cadastrada."""
+    global _KALSHI_PRIVATE_KEY_OBJECT
+    if not KALSHI_API_KEY and not KALSHI_PRIVATE_KEY:
+        return {}
+    if not KALSHI_API_KEY or not KALSHI_PRIVATE_KEY:
+        raise RuntimeError("Credenciais Kalshi incompletas: configure KALSHI_API_KEY e KALSHI_PRIVATE_KEY.")
+
+    if _KALSHI_PRIVATE_KEY_OBJECT is None:
+        try:
+            _KALSHI_PRIVATE_KEY_OBJECT = serialization.load_pem_private_key(
+                KALSHI_PRIVATE_KEY.encode("utf-8"),
+                password=None,
+            )
+        except Exception as exc:
+            raise RuntimeError("KALSHI_PRIVATE_KEY inválida ou em formato PEM não reconhecido.") from exc
+
+    timestamp = str(int(time.time() * 1000))
+    path = urlparse(url).path.split("?")[0]
+    message = (timestamp + method.upper() + path).encode("utf-8")
+    private_key = _KALSHI_PRIVATE_KEY_OBJECT
+
+    if isinstance(private_key, ed25519.Ed25519PrivateKey):
+        signature = private_key.sign(message)
+    else:
+        signature = private_key.sign(
+            message,
+            padding.PSS(
+                mgf=padding.MGF1(hashes.SHA256()),
+                salt_length=hashes.SHA256().digest_size,
+            ),
+            hashes.SHA256(),
+        )
+
+    return {
+        "KALSHI-ACCESS-KEY": KALSHI_API_KEY,
+        "KALSHI-ACCESS-TIMESTAMP": timestamp,
+        "KALSHI-ACCESS-SIGNATURE": base64.b64encode(signature).decode("ascii"),
+    }
+
+
 def get_json(url, params=None):
-    response = SESSION.get(url, params=params, timeout=25)
+    headers = {}
+    if url.startswith(KALSHI_BASE):
+        headers = kalshi_auth_headers("GET", url)
+    response = SESSION.get(url, params=params, headers=headers, timeout=25)
     response.raise_for_status()
     return response.json()
 
