@@ -161,7 +161,8 @@ def get_kalshi():
         searchable = " ".join((event_title, full_title, short_title)).strip()
         if not title:
             return
-        exact = is_dignity_market(searchable)
+        ticker = str(market.get("ticker") or "").upper()
+        exact = is_dignity_market(searchable) or ticker == "KXBILLS-DIGNITY"
         category = classify_market(searchable)
         probability, basis = kalshi_probability(market)
         if probability is None:
@@ -170,7 +171,7 @@ def get_kalshi():
             bucket = category if category in ("vote", "law") else "law"
         else:
             return
-        key = str(market.get("ticker") or title)
+        key = ticker or title
         if key in seen:
             return
         seen.add(key)
@@ -218,7 +219,7 @@ def get_kalshi():
                 })
                 for market in payload.get("markets", []):
                     title = " ".join(str(market.get(k) or "") for k in ("title", "subtitle", "yes_sub_title"))
-                    if is_dignity_market(title):
+                    if is_dignity_market(title) or str(market.get("ticker") or "").upper() == "KXBILLS-DIGNITY":
                         add_market(market)
                 break
             except Exception as exc:
