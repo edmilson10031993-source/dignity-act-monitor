@@ -332,10 +332,6 @@ def congress_line(legislation, errors):
 def main():
     now = datetime.now(timezone.utc)
     previous = load_state()
-    current_hour = now.strftime("%Y-%m-%dT%H")
-    if previous.get("last_sent_hour") == current_hour:
-        print("Relatório já enviado nesta hora UTC; envio duplicado evitado.")
-        return
 
     try:
         legislation, congress_errors = get_legislation()
