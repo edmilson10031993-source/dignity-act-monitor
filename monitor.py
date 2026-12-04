@@ -256,16 +256,34 @@ def get_kalshi():
             "url": event_url or ("https://kalshi.com/markets/" + str(market.get("ticker", "")).lower()),
         })
 
-    # Consulta apenas mercados cujo próprio título identifica o Dignity Act ou H.R. 4393.
+    # O Dignity Act está listado dentro da série "Which bills will become law in 2026"
+    # (KXBILLS). Buscar a série evita depender da primeira página global de mercados.
     try:
-        payload = get_json(KALSHI_BASE + "/markets", {"limit": 1000, "status": "open"})
-        markets = payload.get("markets", [])
-        for market in markets:
-            title = str(market.get("title") or market.get("subtitle") or "")
-            if is_dignity_market(title):
-                add_market(market)
+        payload = get_json(KALSHI_BASE + "/events", {
+            "series_ticker": "KXBILLS",
+            "with_nested_markets": "true",
+            "limit": 200,
+        })
+        events = payload.get("events", [])
+        for event in events:
+            event_title = str(event.get("title") or event.get("sub_title") or "")
+            nested = event.get("markets") or []
+            for market in nested:
+                add_market(market, event_title, event.get("url", ""))
+        # Fallback: consulta paginada de mercados da mesma série, se a resposta
+        # de eventos não trouxer contratos aninhados.
+        if not result["vote"] and not result["law"]:
+            payload = get_json(KALSHI_BASE + "/markets", {
+                "series_ticker": "KXBILLS",
+                "limit": 200,
+                "status": "open",
+            })
+            for market in payload.get("markets", []):
+                title = str(market.get("title") or market.get("subtitle") or "")
+                if is_dignity_market(title):
+                    add_market(market)
     except Exception as exc:
-        result["errors"].append("busca específica: " + str(exc)[:100])
+        result["errors"].append("série KXBILLS: " + str(exc)[:100])
     return result
 
 
@@ -346,7 +364,7 @@ def compact_market_line(platform, data):
         )
     if data.get("errors"):
         return platform + ": consulta indisponível"
-    return platform + ": sem mercado específico do Dignity Act identificado"
+    return platform + ": não listado — sem contrato próprio disponível"
 
 
 def congress_line(legislation, errors):
