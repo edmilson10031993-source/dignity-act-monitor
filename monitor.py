@@ -71,10 +71,8 @@ def kalshi_auth_headers(method, url):
 
 
 def get_json(url, params=None):
-    headers = {}
-    if url.startswith(KALSHI_BASE):
-        headers = kalshi_auth_headers("GET", url)
-    response = SESSION.get(url, params=params, headers=headers, timeout=25)
+    # Endpoints públicos de leitura da Kalshi não exigem assinatura.
+    response = SESSION.get(url, params=params, timeout=25)
     response.raise_for_status()
     return response.json()
 
@@ -233,34 +231,51 @@ def get_kalshi():
             "url": event_url or ("https://kalshi.com/markets/" + str(market.get("ticker", "")).lower()),
         })
 
-    # O Dignity Act está listado dentro da série "Which bills will become law in 2026"
-    # (KXBILLS). Buscar a série evita depender da primeira página global de mercados.
-    try:
-        payload = get_json(KALSHI_BASE + "/events", {
-            "series_ticker": "KXBILLS",
-            "with_nested_markets": "true",
-            "limit": 200,
-        })
-        events = payload.get("events", [])
+    # Consultas públicas de leitura: sem assinatura. Tenta os dois hosts oficiais.
+    hosts = (
+        KALSHI_BASE,
+        "https://api.elections.kalshi.com/trade-api/v2",
+    )
+    errors = []
+    events_payload = None
+    for host in hosts:
+        try:
+            events_payload = get_json(host + "/events", {
+                "series_ticker": "KXBILLS",
+                "with_nested_markets": "true",
+                "limit": 200,
+            })
+            break
+        except Exception as exc:
+            errors.append(host + ": " + str(exc)[:140])
+
+    if events_payload is not None:
+        events = events_payload.get("events", [])
         for event in events:
             event_title = str(event.get("title") or event.get("sub_title") or "")
             nested = event.get("markets") or []
             for market in nested:
                 add_market(market, event_title, event.get("url", ""))
-        # Fallback: consulta paginada de mercados da mesma série, se a resposta
-        # de eventos não trouxer contratos aninhados.
-        if not result["vote"] and not result["law"]:
-            payload = get_json(KALSHI_BASE + "/markets", {
-                "series_ticker": "KXBILLS",
-                "limit": 200,
-                "status": "open",
-            })
-            for market in payload.get("markets", []):
-                title = str(market.get("title") or market.get("subtitle") or "")
-                if is_dignity_market(title):
-                    add_market(market)
-    except Exception as exc:
-        result["errors"].append("série KXBILLS: " + str(exc)[:100])
+
+    # Segunda tentativa pela listagem de mercados, caso eventos não tragam o contrato.
+    if not result["vote"] and not result["law"]:
+        for host in hosts:
+            try:
+                payload = get_json(host + "/markets", {
+                    "series_ticker": "KXBILLS",
+                    "limit": 200,
+                })
+                for market in payload.get("markets", []):
+                    title = " ".join(str(market.get(k) or "") for k in ("title", "subtitle", "yes_sub_title"))
+                    if is_dignity_market(title):
+                        add_market(market)
+                break
+            except Exception as exc:
+                errors.append(host + " /markets: " + str(exc)[:140])
+
+    if errors and not events_payload and not result["vote"] and not result["law"]:
+        result["errors"].append("Falha na API pública Kalshi: " + " | ".join(errors)[:260])
+        print("Kalshi API diagnostic: " + " | ".join(errors)[:500])
     return result
 
 
