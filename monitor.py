@@ -171,8 +171,7 @@ def walk_markets_with_context(obj, context=""):
 def get_polymarket():
     result = {"vote": [], "law": [], "related": [], "errors": []}
     seen = set()
-    for query in ("Dignity Act", "DIGNIDAD Act", "H.R. 4393", "Dignity immigration",
-                  "undocumented immigrants legal status", "Dreamers legal status"):
+    for query in ("Dignity Act", "DIGNIDAD Act", "H.R. 4393"):
         try:
             payload = get_json(POLY_SEARCH_URL, {"q": query})
             for market, context in walk_markets_with_context(payload):
@@ -181,11 +180,10 @@ def get_polymarket():
                 if not title:
                     continue
                 exact = is_dignity_market(searchable)
-                related = is_related_immigration_market(searchable)
                 category = classify_market(searchable)
                 probability = parse_poly_yes(market)
-                if probability is not None and (exact or related):
-                    bucket = category if exact and category else "related"
+                if probability is not None and exact:
+                    bucket = category if category else "law"
                     key = str(market.get("id") or market.get("conditionId") or title)
                     if key not in seen:
                         seen.add(key)
@@ -234,8 +232,6 @@ def get_kalshi():
             return
         if exact:
             bucket = category if category in ("vote", "law") else "law"
-        elif related:
-            bucket = "related"
         else:
             return
         key = str(market.get("ticker") or title)
@@ -385,7 +381,7 @@ def main():
     fingerprint = json.dumps({"latest": latest, "cosponsors": cosponsors}, sort_keys=True, ensure_ascii=False)
     digest = hashlib.sha256(fingerprint.encode()).hexdigest()
 
-    send_telegram("\\n".join(lines))
+    send_telegram("\n".join(lines))
     save_state({
         "digest": digest,
         "latest": latest,
