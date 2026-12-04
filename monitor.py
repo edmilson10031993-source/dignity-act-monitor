@@ -145,6 +145,8 @@ def is_related_immigration_market(title):
         "dreamers" in text and ("legal status" in text or "granted" in text)
     ) or (
         "work permits" in text and ("undocumented" in text or "immigrants" in text)
+    ) or (
+        "dreamer bill" in text and ("house" in text or "pass" in text or "vote" in text)
     )
 
 
