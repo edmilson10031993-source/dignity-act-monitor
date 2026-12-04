@@ -231,8 +231,12 @@ def get_kalshi():
     seen = set()
 
     def add_market(market, event_title="", event_url=""):
-        title = str(market.get("title") or market.get("subtitle") or market.get("yes_sub_title") or "").strip()
-        searchable = (event_title + " " + title).strip()
+        # Kalshi frequentemente coloca o nome curto do projeto em subtitle,
+        # enquanto title contém a pergunta completa do contrato.
+        short_title = str(market.get("subtitle") or market.get("yes_sub_title") or "").strip()
+        full_title = str(market.get("title") or "").strip()
+        title = short_title or full_title
+        searchable = " ".join((event_title, full_title, short_title)).strip()
         if not title:
             return
         exact = is_dignity_market(searchable)
