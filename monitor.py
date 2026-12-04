@@ -250,66 +250,17 @@ def get_kalshi():
             "url": event_url or ("https://kalshi.com/markets/" + str(market.get("ticker", "")).lower()),
         })
 
-    direct_events = [
-        ("KXDREAMERHOUSE-26NOV", "https://kalshi.com/markets/kxdreamerhouse/house-passage-of-a-dreamer-bill/kxdreamerhouse-26nov"),
-        ("KXIMMLEGALSTATUS-26NOV", "https://kalshi.com/markets/kximmlegalstatus/kximmlegalstatus/kximmlegalstatus-26nov"),
-    ]
-    for event_ticker, event_url in direct_events:
-        try:
-            payload = get_json(KALSHI_BASE + "/events/" + event_ticker, {"with_nested_markets": "true"})
-            event = payload.get("event", payload)
-            event_title = str(event.get("title") or event.get("sub_title") or "")
-            markets = event.get("markets") or payload.get("markets") or []
-            for market in markets:
-                add_market(market, event_title, event_url)
-        except Exception as exc:
-            result["errors"].append(event_ticker + ": " + str(exc)[:100])
+    # Consulta apenas mercados cujo próprio título identifica o Dignity Act ou H.R. 4393.
+    try:
+        payload = get_json(KALSHI_BASE + "/markets", {"limit": 1000, "status": "open"})
+        markets = payload.get("markets", [])
+        for market in markets:
+            title = str(market.get("title") or market.get("subtitle") or "")
+            if is_dignity_market(title):
+                add_market(market)
+    except Exception as exc:
+        result["errors"].append("busca específica: " + str(exc)[:100])
     return result
-
-
-def estimate(legislation, days_left):
-    hr = legislation.get("H.R. 4393", {})
-    rule = legislation.get("H.Res. 1560", {})
-    if hr.get("error"):
-        return None, None, "Estimativa suspensa: não foi possível validar H.R. 4393."
-
-    hr_text = (hr.get("latest_text") or "").lower()
-    rule_text = (rule.get("latest_text") or "").lower()
-
-    if "became public law" in hr_text:
-        return 100.0, 100.0, "O registro oficial indica promulgação."
-    if "passed the house" in hr_text:
-        return 100.0, 100.0, "O projeto passou na Câmara; a aprovação final ainda depende das etapas restantes."
-
-    adopted = any(term in rule_text for term in (
-        "on agreeing to the resolution", "resolution agreed to",
-        "agreed to in the house", "agreed to by the house"
-    ))
-    advanced = any(term in rule_text for term in (
-        "reported (amended)", "reported (without amendment)",
-        "placed on the calendar", "ordered to be reported"
-    ))
-
-    if adopted:
-        vote, passed_house = 75.0, 35.0
-        reason = "A regra de procedimento foi adotada; a votação do projeto fica formalmente viabilizada."
-    elif advanced:
-        vote, passed_house = 35.0, 12.0
-        reason = "A resolução avançou formalmente, mas ainda não foi adotada pela Câmara."
-    elif rule.get("latest_text"):
-        vote, passed_house = 9.0, 5.5
-        reason = "A resolução segue apenas encaminhada à Comissão de Regras, sem adoção ou avanço formal registrado."
-    else:
-        vote, passed_house = 1.0, 0.3
-        reason = "Não há ação recente validada que indique encaminhamento para votação."
-
-    if days_left <= 14 and vote < 75:
-        vote *= 0.55
-        passed_house *= 0.55
-    elif days_left <= 31 and vote < 75:
-        vote *= 0.8
-        passed_house *= 0.8
-    return round(vote, 1), round(passed_house, 1), reason
 
 
 def latest_line(item):
@@ -379,9 +330,36 @@ def related_event_match(value):
     t = re.sub(r"[^a-z0-9. ]", " ", str(value).lower())
     return bool(re.search(r"\bh\.?r\.?\s*4393\b|\bhres\.?\s*1560\b|\bdignity act\b|\bdignidad act\b", t))
 
+def compact_market_line(platform, data):
+    exact = data.get("vote", []) + data.get("law", [])
+    if exact:
+        # Exibe somente contratos que identificam diretamente o Dignity Act/H.R. 4393.
+        return platform + ": " + " | ".join(
+            f'{item["probability"]:.1f}% — {item["question"]}'
+            for item in exact[:3]
+        )
+    if data.get("errors"):
+        return platform + ": consulta indisponível"
+    return platform + ": sem mercado específico do Dignity Act identificado"
+
+
+def congress_line(legislation, errors):
+    if not legislation:
+        return "Congress.gov API: consulta indisponível"
+    parts = []
+    for label in ("H.R. 4393", "H.Res. 1560"):
+        item = legislation.get(label, {})
+        if item.get("error"):
+            parts.append(label + ": indisponível")
+        else:
+            date_text = item.get("latest_date") or "data não informada"
+            action = item.get("latest_text") or "ação não informada"
+            parts.append(f"{label} ({date_text}): {action}")
+    return "Congress.gov API: " + " | ".join(parts)
+
+
 def main():
     now = datetime.now(timezone.utc)
-    days_left = (DEADLINE - now.date()).days
     previous = load_state()
 
     try:
@@ -392,110 +370,29 @@ def main():
     poly = get_polymarket()
     kalshi = get_kalshi()
 
+    lines = [
+        compact_market_line("Kalshi", kalshi),
+        compact_market_line("Polymarket", poly),
+        congress_line(legislation, congress_errors),
+    ]
+
     latest = {
-        label: f'{item.get("latest_date","")} — {item.get("latest_text","")}'.strip(" —")
+        label: f'{item.get("latest_date", "")} — {item.get("latest_text", "")}'.strip(" —")
         for label, item in legislation.items()
     }
     hr = legislation.get("H.R. 4393", {})
-    rule = legislation.get("H.Res. 1560", {})
     cosponsors = hr.get("cosponsor_count")
-
     fingerprint = json.dumps({"latest": latest, "cosponsors": cosponsors}, sort_keys=True, ensure_ascii=False)
     digest = hashlib.sha256(fingerprint.encode()).hexdigest()
-    changed = digest != previous.get("digest")
 
-    lines = [
-        "DIGNITY ACT MONITOR",
-        f'{now.strftime("%d/%m/%Y %H:%M UTC")} | Prazo informado: 03/01/2027 ({days_left} dias)',
-        "",
-        "MERCADOS",
-    ]
-
-    market_rows = []
-    for platform, data in (("Polymarket", poly), ("Kalshi", kalshi)):
-        for category, label in (("vote", "votação específica"), ("law", "aprovação específica"), ("related", "mercado relacionado — não específico")):
-            for item in data[category][:3]:
-                destination = item.get("url") or (
-                    "https://kalshi.com/markets/" + item.get("ticker", "").lower()
-                    if platform == "Kalshi" else ""
-                )
-                market_rows.append(
-                    f'{platform} — {label}: {item["probability"]:.1f}% — {item["question"][:110]}'
-                    + (f' — {destination}' if destination else "")
-                )
-    if market_rows:
-        lines.extend(market_rows)
-    else:
-        market_errors = poly["errors"] + kalshi["errors"]
-        if market_errors:
-            lines.append("Cotações indisponíveis: houve falha na consulta aos mercados.")
-        else:
-            lines.append("Nenhum mercado específico com cotação foi identificado.")
-    lines += ["", "PERCENTUAIS — DIGNITY ACT"]
-    dreamer_proxy = next((item for item in kalshi["related"]
-                          if "dreamer bill" in item.get("question", "").lower()), None)
-    legal_proxy = next((item for item in kalshi["related"]
-                        if "undocumented immigrants" in item.get("question", "").lower()), None)
-    lines.append("Votação em plenário até 03/01/2027: sem mercado específico identificado; percentual não confirmado.")
-    if dreamer_proxy:
-        lines.append(f'Aprovação na Câmara — referência indireta: {dreamer_proxy["probability"]:.1f}% para qualquer Dreamer bill até 01/01/2028 (inclui o Dignity Act, mas não é específico dele).')
-        lines.append(dreamer_proxy.get("url", ""))
-    else:
-        lines.append("Aprovação na Câmara: sem cotação indireta disponível nesta execução.")
-    if legal_proxy:
-        lines.append(f'Aprovação como lei — referência ampla: {legal_proxy["probability"]:.1f}% para legalização de imigrantes indocumentados; não é específica do Dignity Act.')
-        lines.append(legal_proxy.get("url", ""))
-    lines += ["", "MOVIMENTAÇÃO OFICIAL"]
-
-    for label, item in legislation.items():
-        if item.get("error"):
-            lines.append(f'{label}: consulta indisponível.')
-        else:
-            lines.append(f'{label}: {item.get("latest_date","")} — {item.get("latest_text","")}')
-    if cosponsors is not None:
-        old_count = previous.get("cosponsors")
-        if old_count is None or old_count != cosponsors:
-            lines.append(f"Copatrocinadores H.R. 4393: {cosponsors}")
-
-    lines += ["", "O QUE ISSO SIGNIFICA"]
-    rule_text = (rule.get("latest_text") or "").lower()
-    if any(term in rule_text for term in (
-        "on agreeing to the resolution", "resolution agreed to",
-        "agreed to in the house", "agreed to by the house"
-    )):
-        lines.append("A resolução de procedimento foi adotada. Isso abre caminho para a etapa de votação, mas não aprova o Dignity Act.")
-    elif rule.get("latest_text"):
-        lines.append("A resolução de procedimento ainda precisa avançar e ser adotada para viabilizar uma votação do projeto.")
-    else:
-        lines.append("Não foi possível confirmar o estágio da resolução de procedimento.")
-
-    lines += ["", "MUDANÇAS DESDE A ÚLTIMA EXECUÇÃO"]
-    if not previous:
-        lines.append("Histórico iniciado; esta execução será a primeira base de comparação.")
-    elif changed:
-        changed_labels = [k for k, v in latest.items() if previous.get("latest", {}).get(k) != v]
-        if changed_labels:
-            lines.extend(f"- {k}: {latest[k]}" for k in changed_labels)
-        elif previous.get("cosponsors") != cosponsors:
-            lines.append(f"Copatrocinadores: {previous.get('cosponsors')} → {cosponsors}")
-        else:
-            lines.append("Houve alteração nos dados oficiais monitorados.")
-    else:
-        lines.append("Nenhuma mudança oficial desde a última execução.")
-
-    errors = congress_errors + poly["errors"] + kalshi["errors"]
-    if errors:
-        lines += ["", "AVISO TÉCNICO"]
-        lines.append("Falha(s) de consulta: " + " | ".join(errors[:3]))
-        lines.append("As estimativas próprias permanecem separadas das cotações de mercado.")
-
-    send_telegram("\n".join(lines))
+    send_telegram("\\n".join(lines))
     save_state({
         "digest": digest,
         "latest": latest,
         "cosponsors": cosponsors,
         "updated": now.isoformat(),
     })
-    print("Relatório enviado; histórico atualizado.")
+    print("Relatório de três linhas enviado; histórico atualizado.")
+
 if __name__ == "__main__":
     main()
