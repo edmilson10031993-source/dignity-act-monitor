@@ -280,7 +280,7 @@ def estimate(legislation, days_left):
     if "became public law" in hr_text:
         return 100.0, 100.0, "O registro oficial indica promulgação."
     if "passed the house" in hr_text:
-        return 100.0, 1.0, "O projeto passou na Câmara; a aprovação final ainda depende das etapas restantes."
+        return 100.0, 100.0, "O projeto passou na Câmara; a aprovação final ainda depende das etapas restantes."
 
     adopted = any(term in rule_text for term in (
         "on agreeing to the resolution", "resolution agreed to",
@@ -298,7 +298,7 @@ def estimate(legislation, days_left):
         vote, passed_house = 35.0, 12.0
         reason = "A resolução avançou formalmente, mas ainda não foi adotada pela Câmara."
     elif rule.get("latest_text"):
-        vote, passed_house = 2.5, 0.8
+        vote, passed_house = 9.0, 5.5
         reason = "A resolução segue apenas encaminhada à Comissão de Regras, sem adoção ou avanço formal registrado."
     else:
         vote, passed_house = 1.0, 0.3
