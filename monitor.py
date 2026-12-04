@@ -360,7 +360,6 @@ def main():
         "latest": latest,
         "cosponsors": cosponsors,
         "updated": now.isoformat(),
-        "last_sent_hour": current_hour,
     })
     print("Relatório de duas linhas enviado; histórico atualizado.")
 
