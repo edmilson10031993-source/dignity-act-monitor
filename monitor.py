@@ -42,12 +42,23 @@ def get_bill_data(label, url):
         raise ValueError(f"Resposta sem dados para {label}")
     latest = bill.get("latestAction") or {}
     cosponsors = bill.get("cosponsors") or {}
+    sponsors = bill.get("sponsors") or []
+    lead_sponsor = ""
+    if sponsors:
+        lead_sponsor = " ".join(
+            part for part in (
+                sponsors[0].get("firstName", ""),
+                sponsors[0].get("lastName", "")
+            ) if part
+        ).strip()
     return {
         "label": label,
         "title": bill.get("title", label),
+        "introduced_date": bill.get("introducedDate", ""),
         "latest_date": latest.get("actionDate", ""),
         "latest_text": latest.get("text", "Ação mais recente não informada."),
         "cosponsor_count": cosponsors.get("count"),
+        "lead_sponsor": lead_sponsor,
         "url": bill.get("url") or "",
         "error": None,
     }
@@ -346,10 +357,19 @@ def congress_line(legislation, errors):
         item = legislation.get(label, {})
         if item.get("error"):
             parts.append(label + ": indisponível")
-        else:
-            date_text = item.get("latest_date") or "data não informada"
-            action = item.get("latest_text") or "ação não informada"
-            parts.append(f"{label} ({date_text}): {action}")
+            continue
+        date_text = item.get("latest_date") or "data não informada"
+        action = item.get("latest_text") or "ação não informada"
+        details = [f"{label} ({date_text}): {action}"]
+        if item.get("introduced_date"):
+            details.append("apresentado em " + item["introduced_date"])
+        if item.get("lead_sponsor"):
+            details.append("autor: " + item["lead_sponsor"])
+        if label == "H.R. 4393":
+            count = item.get("cosponsor_count")
+            if count is not None:
+                details.append(f"copatrocinadores: {count}")
+        parts.append("; ".join(details))
     return "Congress.gov API: " + " | ".join(parts)
 
 
