@@ -361,38 +361,32 @@ def related_event_match(value):
 def compact_market_line(platform, data):
     exact = data.get("vote", []) + data.get("law", [])
     if exact:
-        # Exibe somente contratos que identificam diretamente o Dignity Act/H.R. 4393.
+        # Mostrar somente percentuais de contratos diretamente ligados ao Dignity Act/H.R. 4393.
         return platform + ": " + " | ".join(
-            f'{item["probability"]:.1f}% — {item["question"]}'
-            for item in exact[:3]
+            f'{item["probability"]:.1f}%'
+            for item in exact[:2]
         )
     if data.get("errors"):
         return platform + ": consulta indisponível"
     return platform + ": não listado — sem contrato próprio disponível"
 
 
+
 def congress_line(legislation, errors):
     if not legislation:
-        return "Congress.gov API: consulta indisponível"
+        return "Congress.gov API: indisponível"
     parts = []
     for label in ("H.R. 4393", "H.Res. 1560"):
         item = legislation.get(label, {})
         if item.get("error"):
-            parts.append(label + ": indisponível")
             continue
         date_text = item.get("latest_date") or "data não informada"
         action = item.get("latest_text") or "ação não informada"
-        details = [f"{label} ({date_text}): {action}"]
-        if item.get("introduced_date"):
-            details.append("apresentado em " + item["introduced_date"])
-        if item.get("lead_sponsor"):
-            details.append("autor: " + item["lead_sponsor"])
-        if label == "H.R. 4393":
-            count = item.get("cosponsor_count")
-            if count is not None:
-                details.append(f"copatrocinadores: {count}")
-        parts.append("; ".join(details))
+        parts.append(f"{label} — {date_text}: {action}")
+    if not parts:
+        return "Congress.gov API: indisponível"
     return "Congress.gov API: " + " | ".join(parts)
+
 
 
 def main():
