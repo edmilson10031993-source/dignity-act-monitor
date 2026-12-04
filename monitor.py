@@ -251,7 +251,6 @@ def get_kalshi():
         })
 
     direct_events = [
-        ("KXBILLS", "https://kalshi.com/markets/kxbills/bills-become-law-this-year/kxbills"),
         ("KXDREAMERHOUSE-26NOV", "https://kalshi.com/markets/kxdreamerhouse/house-passage-of-a-dreamer-bill/kxdreamerhouse-26nov"),
         ("KXIMMLEGALSTATUS-26NOV", "https://kalshi.com/markets/kximmlegalstatus/kximmlegalstatus/kximmlegalstatus-26nov"),
     ]
@@ -432,16 +431,20 @@ def main():
             lines.append("Cotações indisponíveis: houve falha na consulta aos mercados.")
         else:
             lines.append("Nenhum mercado específico com cotação foi identificado.")
-    vote_estimate, passage_estimate, estimate_reason = estimate(legislation, days_left)
-    lines += ["", "PROBABILIDADES DO DIGNITY ACT"]
-    if vote_estimate is None:
-        lines.append("Votação em plenário: estimativa indisponível — falha na validação legislativa.")
-        lines.append("Aprovação na Câmara: estimativa indisponível — falha na validação legislativa.")
+    lines += ["", "PERCENTUAIS — DIGNITY ACT"]
+    dreamer_proxy = next((item for item in kalshi["related"]
+                          if "dreamer bill" in item.get("question", "").lower()), None)
+    legal_proxy = next((item for item in kalshi["related"]
+                        if "undocumented immigrants" in item.get("question", "").lower()), None)
+    lines.append("Votação em plenário até 03/01/2027: sem mercado específico identificado; percentual não confirmado.")
+    if dreamer_proxy:
+        lines.append(f'Aprovação na Câmara — referência indireta: {dreamer_proxy["probability"]:.1f}% para qualquer Dreamer bill até 01/01/2028 (inclui o Dignity Act, mas não é específico dele).')
+        lines.append(dreamer_proxy.get("url", ""))
     else:
-        lines.append(f"Chance estimada de votação em plenário até 03/01/2027: {vote_estimate:.1f}%")
-        lines.append(f"Chance estimada de aprovação na Câmara até 03/01/2027: {passage_estimate:.1f}%")
-        lines.append("Estimativas próprias do monitor, não cotações de mercado.")
-        lines.append(estimate_reason)
+        lines.append("Aprovação na Câmara: sem cotação indireta disponível nesta execução.")
+    if legal_proxy:
+        lines.append(f'Aprovação como lei — referência ampla: {legal_proxy["probability"]:.1f}% para legalização de imigrantes indocumentados; não é específica do Dignity Act.')
+        lines.append(legal_proxy.get("url", ""))
     lines += ["", "MOVIMENTAÇÃO OFICIAL"]
 
     for label, item in legislation.items():
