@@ -251,7 +251,7 @@ def get_kalshi():
         })
 
     direct_events = [
-        ("KXBILLS", "https://kalshi.com/markets/kxbills/which-bills-will-become-law-in-2026"),
+        ("KXBILLS", "https://kalshi.com/markets/kxbills/bills-become-law-this-year/kxbills"),
         ("KXDREAMERHOUSE-26NOV", "https://kalshi.com/markets/kxdreamerhouse/house-passage-of-a-dreamer-bill/kxdreamerhouse-26nov"),
         ("KXIMMLEGALSTATUS-26NOV", "https://kalshi.com/markets/kximmlegalstatus/kximmlegalstatus/kximmlegalstatus-26nov"),
     ]
