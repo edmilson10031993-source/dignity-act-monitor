@@ -179,7 +179,7 @@ def get_polymarket():
                 searchable = (context + " " + title).strip()
                 if not title:
                     continue
-                exact = is_dignity_market(searchable)
+                exact = is_dignity_market(title)
                 category = classify_market(searchable)
                 probability = parse_poly_yes(market)
                 if probability is not None and exact:
@@ -225,7 +225,6 @@ def get_kalshi():
         if not title:
             return
         exact = is_dignity_market(searchable)
-        related = is_related_immigration_market(searchable)
         category = classify_market(searchable)
         probability, basis = kalshi_probability(market)
         if probability is None:
