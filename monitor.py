@@ -22,7 +22,6 @@ BILLS = {
     "H.R. 4393": f"{CONGRESS_BASE}/bill/119/hr/4393",
     "H.Res. 1560": f"{CONGRESS_BASE}/bill/119/hres/1560",
 }
-POLY_SEARCH_URL = "https://gamma-api.polymarket.com/public-search"
 KALSHI_BASE = "https://external-api.kalshi.com/trade-api/v2"
 DEADLINE = date(2027, 1, 3)
 HEADERS = {"User-Agent": "DignityActMonitor/4.0", "Accept": "application/json"}
@@ -165,24 +164,6 @@ def is_dignity_market(title):
     return any(re.search(pattern, text) for pattern in patterns)
 
 
-def parse_poly_yes(market):
-    try:
-        outcomes = market.get("outcomes", [])
-        prices = market.get("outcomePrices", [])
-        if isinstance(outcomes, str):
-            outcomes = json.loads(outcomes)
-        if isinstance(prices, str):
-            prices = json.loads(prices)
-        for index, outcome in enumerate(outcomes):
-            if str(outcome).strip().lower() == "yes" and index < len(prices):
-                value = float(prices[index])
-                if 0 <= value <= 1:
-                    return round(value * 100, 1)
-    except (ValueError, TypeError, IndexError, json.JSONDecodeError):
-        pass
-    return None
-
-
 def classify_market(title):
     text = str(title).lower()
     if any(term in text for term in (
@@ -198,66 +179,6 @@ def classify_market(title):
     )):
         return "vote"
     return None
-
-
-def is_related_immigration_market(title):
-    text = re.sub(r"[^a-z0-9. ]+", " ", str(title).lower())
-    return (
-        "undocumented immigrants" in text and ("legal status" in text or "granted" in text)
-    ) or (
-        "dreamers" in text and ("legal status" in text or "granted" in text)
-    ) or (
-        "work permits" in text and ("undocumented" in text or "immigrants" in text)
-    ) or (
-        "dreamer bill" in text and ("house" in text or "pass" in text or "vote" in text)
-    )
-
-
-def walk_markets_with_context(obj, context=""):
-    if isinstance(obj, dict):
-        own = " ".join(str(obj.get(k) or "") for k in (
-            "question", "title", "name", "description", "eventTitle"
-        ))
-        combined = (context + " " + own).strip()
-        # Search results often put the event title on a parent object and the
-        # actual tradable markets below it. Preserve that context.
-        if any(k in obj for k in ("outcomes", "outcomePrices", "clobTokenIds")):
-            yield obj, combined
-        for value in obj.values():
-            if isinstance(value, (dict, list)):
-                yield from walk_markets_with_context(value, combined)
-    elif isinstance(obj, list):
-        for value in obj:
-            yield from walk_markets_with_context(value, context)
-
-
-def get_polymarket():
-    result = {"vote": [], "law": [], "related": [], "errors": []}
-    seen = set()
-    for query in ("Dignity Act", "DIGNIDAD Act", "H.R. 4393"):
-        try:
-            payload = get_json(POLY_SEARCH_URL, {"q": query})
-            for market, context in walk_markets_with_context(payload):
-                title = str(market.get("question") or market.get("title") or "").strip()
-                searchable = (context + " " + title).strip()
-                if not title:
-                    continue
-                exact = is_dignity_market(title)
-                category = classify_market(searchable)
-                probability = parse_poly_yes(market)
-                if probability is not None and exact:
-                    bucket = category if category else "law"
-                    key = str(market.get("id") or market.get("conditionId") or title)
-                    if key not in seen:
-                        seen.add(key)
-                        result[bucket].append({
-                            "question": title,
-                            "probability": probability,
-                            "url": market.get("url") or market.get("slug") or "",
-                        })
-        except Exception as exc:
-            result["errors"].append(str(exc)[:100])
-    return result
 
 
 def kalshi_probability(market):
@@ -454,12 +375,10 @@ def main():
     except Exception as exc:
         legislation, congress_errors = {}, [str(exc)[:150]]
 
-    poly = get_polymarket()
     kalshi = get_kalshi()
 
     lines = [
         compact_market_line("Kalshi", kalshi),
-        compact_market_line("Polymarket", poly),
         congress_line(legislation, congress_errors),
     ]
 
@@ -480,7 +399,7 @@ def main():
         "updated": now.isoformat(),
         "last_sent_hour": current_hour,
     })
-    print("Relatório de três linhas enviado; histórico atualizado.")
+    print("Relatório de duas linhas enviado; histórico atualizado.")
 
 if __name__ == "__main__":
     main()
