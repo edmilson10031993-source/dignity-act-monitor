@@ -219,77 +219,50 @@ def get_kalshi():
     result = {"vote": [], "law": [], "related": [], "errors": []}
     seen = set()
 
-    def add_market(market, event_title=""):
-        title = str(market.get("title") or market.get("subtitle") or "").strip()
+    def add_market(market, event_title="", event_url=""):
+        title = str(market.get("title") or market.get("subtitle") or market.get("yes_sub_title") or "").strip()
         searchable = (event_title + " " + title).strip()
         if not title:
             return
         exact = is_dignity_market(searchable)
         related = is_related_immigration_market(searchable)
         category = classify_market(searchable)
-        parsed = kalshi_probability(market)
-        if parsed[0] is not None and (exact or related):
-            bucket = category if exact and category else "related"
-            key = str(market.get("ticker") or title)
-            if key not in seen:
-                seen.add(key)
-                result[bucket].append({
-                    "question": title,
-                    "probability": parsed[0],
-                    "basis": parsed[1],
-                    "ticker": market.get("ticker", ""),
-                    "url": "https://kalshi.com/markets/" + str(market.get("ticker", "")).lower(),
-                })
+        probability, basis = kalshi_probability(market)
+        if probability is None:
+            return
+        if exact:
+            bucket = category if category in ("vote", "law") else "law"
+        elif related:
+            bucket = "related"
+        else:
+            return
+        key = str(market.get("ticker") or title)
+        if key in seen:
+            return
+        seen.add(key)
+        result[bucket].append({
+            "question": title,
+            "probability": probability,
+            "basis": basis,
+            "ticker": market.get("ticker", ""),
+            "url": event_url or ("https://kalshi.com/markets/" + str(market.get("ticker", "")).lower()),
+        })
 
-    # This Kalshi contract's official rules explicitly name the Dignity Act
-    # as an example of qualifying legalization legislation. It is a proxy,
-    # not a contract specifically on H.R. 4393.
-    try:
-        payload = get_json(KALSHI_BASE + "/events/KXIMMLEGALSTATUS-26NOV",
-                           {"with_nested_markets": "true"})
-        event = payload.get("event", payload)
-        event_title = str(event.get("title") or "Will undocumented immigrants be granted legal status?")
-        for market in event.get("markets") or payload.get("markets") or []:
-            add_market(market, event_title)
-    except Exception as exc:
-        result["errors"].append("contrato de legalização: " + str(exc)[:100])
-
-    # Kalshi frequently stores the descriptive event title separately from
-    # its child markets. Search events with nested markets first.
-    cursor = None
-    try:
-        for _ in range(30):
-            params = {"limit": 200, "with_nested_markets": "true"}
-            if cursor:
-                params["cursor"] = cursor
-            payload = get_json(KALSHI_BASE + "/events", params)
-            events = payload.get("events", [])
-            for event in events:
-                event_title = str(event.get("title") or event.get("sub_title") or "")
-                for market in event.get("markets", []) or []:
-                    add_market(market, event_title)
-            cursor = payload.get("cursor")
-            if not cursor or not events:
-                break
-    except Exception as exc:
-        result["errors"].append("eventos: " + str(exc)[:100])
-
-    # Also check the direct market listing, deduplicating event results.
-    cursor = None
-    try:
-        for _ in range(5):
-            params = {"status": "open", "limit": 1000}
-            if cursor:
-                params["cursor"] = cursor
-            payload = get_json(KALSHI_BASE + "/markets", params)
-            markets = payload.get("markets", [])
+    direct_events = [
+        ("KXBILLS", "https://kalshi.com/markets/kxbills/which-bills-will-become-law-in-2026"),
+        ("KXDREAMERHOUSE-26NOV", "https://kalshi.com/markets/kxdreamerhouse/house-passage-of-a-dreamer-bill/kxdreamerhouse-26nov"),
+        ("KXIMMLEGALSTATUS-26NOV", "https://kalshi.com/markets/kximmlegalstatus/kximmlegalstatus/kximmlegalstatus-26nov"),
+    ]
+    for event_ticker, event_url in direct_events:
+        try:
+            payload = get_json(KALSHI_BASE + "/events/" + event_ticker, {"with_nested_markets": "true"})
+            event = payload.get("event", payload)
+            event_title = str(event.get("title") or event.get("sub_title") or "")
+            markets = event.get("markets") or payload.get("markets") or []
             for market in markets:
-                add_market(market, str(market.get("event_title") or ""))
-            cursor = payload.get("cursor")
-            if not cursor or not markets:
-                break
-    except Exception as exc:
-        result["errors"].append("mercados: " + str(exc)[:100])
+                add_market(market, event_title, event_url)
+        except Exception as exc:
+            result["errors"].append(event_ticker + ": " + str(exc)[:100])
     return result
 
 
@@ -299,15 +272,13 @@ def estimate(legislation, days_left):
     if hr.get("error"):
         return None, None, "Estimativa suspensa: não foi possível validar H.R. 4393."
 
-    # Use only each measure's CURRENT latest action. Historical milestones must
-    # never be treated as if they happened recently.
     hr_text = (hr.get("latest_text") or "").lower()
     rule_text = (rule.get("latest_text") or "").lower()
 
     if "became public law" in hr_text:
         return 100.0, 100.0, "O registro oficial indica promulgação."
     if "passed the house" in hr_text:
-        return 100.0, 20.0, "H.R. 4393 consta como aprovado na Câmara; restam etapas legislativas."
+        return 100.0, 1.0, "O projeto passou na Câmara; a aprovação final ainda depende das etapas restantes."
 
     adopted = any(term in rule_text for term in (
         "on agreeing to the resolution", "resolution agreed to",
@@ -319,25 +290,25 @@ def estimate(legislation, days_left):
     ))
 
     if adopted:
-        vote, law = 90.0, 28.0
-        reason = "A ação mais recente indica adoção da regra pela Câmara."
+        vote, passed_house = 75.0, 35.0
+        reason = "A regra de procedimento foi adotada; a votação do projeto fica formalmente viabilizada."
     elif advanced:
-        vote, law = 55.0, 14.0
-        reason = "A ação mais recente indica avanço formal da resolução de procedimento."
+        vote, passed_house = 35.0, 12.0
+        reason = "A resolução avançou formalmente, mas ainda não foi adotada pela Câmara."
     elif rule.get("latest_text"):
-        vote, law = 9.0, 1.5
-        reason = "A resolução de procedimento existe, mas a ação mais recente ainda não indica sua adoção."
+        vote, passed_house = 2.5, 0.8
+        reason = "A resolução segue apenas encaminhada à Comissão de Regras, sem adoção ou avanço formal registrado."
     else:
-        vote, law = 3.0, 0.5
+        vote, passed_house = 1.0, 0.3
         reason = "Não há ação recente validada que indique encaminhamento para votação."
 
-    if days_left <= 14 and vote < 90:
+    if days_left <= 14 and vote < 75:
         vote *= 0.55
-        law *= 0.55
-    elif days_left <= 31 and vote < 90:
+        passed_house *= 0.55
+    elif days_left <= 31 and vote < 75:
         vote *= 0.8
-        law *= 0.8
-    return round(vote, 1), round(law, 1), reason
+        passed_house *= 0.8
+    return round(vote, 1), round(passed_house, 1), reason
 
 
 def latest_line(item):
@@ -459,6 +430,16 @@ def main():
             lines.append("Cotações indisponíveis: houve falha na consulta aos mercados.")
         else:
             lines.append("Nenhum mercado específico com cotação foi identificado.")
+    vote_estimate, passage_estimate, estimate_reason = estimate(legislation, days_left)
+    lines += ["", "PROBABILIDADES DO DIGNITY ACT"]
+    if vote_estimate is None:
+        lines.append("Votação em plenário: estimativa indisponível — falha na validação legislativa.")
+        lines.append("Aprovação na Câmara: estimativa indisponível — falha na validação legislativa.")
+    else:
+        lines.append(f"Chance estimada de votação em plenário até 03/01/2027: {vote_estimate:.1f}%")
+        lines.append(f"Chance estimada de aprovação na Câmara até 03/01/2027: {passage_estimate:.1f}%")
+        lines.append("Estimativas próprias do monitor, não cotações de mercado.")
+        lines.append(estimate_reason)
     lines += ["", "MOVIMENTAÇÃO OFICIAL"]
 
     for label, item in legislation.items():
@@ -499,7 +480,9 @@ def main():
 
     errors = congress_errors + poly["errors"] + kalshi["errors"]
     if errors:
-        lines += ["", "Aviso técnico: uma ou mais fontes de mercado/legislação falharam na consulta."]
+        lines += ["", "AVISO TÉCNICO"]
+        lines.append("Falha(s) de consulta: " + " | ".join(errors[:3]))
+        lines.append("As estimativas próprias permanecem separadas das cotações de mercado.")
 
     send_telegram("\n".join(lines))
     save_state({
